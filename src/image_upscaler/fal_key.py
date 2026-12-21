@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 # The 1Password secret reference the key is read from; override with IMAGE_UPSCALER_OP_REF.
-DEFAULT_OP_REF = "op://Denovo — Dev Tools/FAL_KEY/credential"
+DEFAULT_OP_REF = "op://Private/FAL_KEY/credential"
 ENV_OP_REF = "IMAGE_UPSCALER_OP_REF"
 OP_TIMEOUT_S = 60
 

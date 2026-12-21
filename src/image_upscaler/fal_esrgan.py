@@ -1,7 +1,6 @@
 """One Real-ESRGAN upscale through fal's queue (`fal-ai/esrgan`), and its file.
 
-Ported from the AllMyMascots merch print prep, where this endpoint and `RealESRGAN_x4plus` at 2x were tested
-(2026-12-04). The request is queued, its status polled, its result read, then the file fetched from fal's CDN.
+This endpoint and `RealESRGAN_x4plus` at 2x were tested on 2026-12-04. The request is queued, its status polled, its result read, then the file fetched from fal's CDN.
 fal is told to keep no request record (`X-Fal-Store-IO: 0`) and to expire the file after `CDN_LIFETIME_S`.
 The key goes only to fal's queue host, whatever URLs fal's answers name, and never to the CDN. A request given
 up after fal took it is cancelled at fal, best effort, so one still waiting for a runner never runs for nothing.
@@ -22,12 +21,12 @@ import httpx
 MODEL_ENDPOINT = "fal-ai/esrgan"
 QUEUE_HOST = "queue.fal.run"
 SUBMIT_URL = f"https://{QUEUE_HOST}/{MODEL_ENDPOINT}"
-# The weights the merch prep tested and shipped; the UI offers others fal lists for this endpoint.
+# The tested default weights; the UI offers others fal lists for this endpoint.
 DEFAULT_WEIGHTS = "RealESRGAN_x4plus"
 # The longest fal may take to start the request on a runner before it answers 504: one cold start measured
 # 29.6 s (2026-12-04), so 40 s leaves it room.
 START_TIMEOUT_S = 40
-# The whole upscale, from submit to the file in hand. A large 4x image takes longer than the merch prep's 2x.
+# The whole upscale, from submit to the file in hand. A large 4x image takes longer than a 2x one.
 TOTAL_TIMEOUT_S = 300
 CANCEL_TIMEOUT_S = 2.0
 # How long fal keeps the upscaled file on its CDN: the fetch follows the result at once.
