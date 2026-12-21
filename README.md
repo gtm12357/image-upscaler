@@ -59,3 +59,14 @@ uv run pytest -q
 
 Includes negative controls (refused uploads, off-host fal URLs, checksum mismatches, foreign Host headers) and,
 when the model is downloaded, one test that runs Real-ESRGAN on the GPU.
+
+## Windows Desktop shortcut
+
+`scripts/make-windows-shortcut.ps1` puts an **Image Upscaler** shortcut on the Windows Desktop. Clicking it
+starts the app in WSL (in a minimised window) and opens it in your browser; click the drop zone to browse
+Windows folders for a picture. Clicking it again while the app runs just reopens the page; close the minimised
+window to stop the app. Run it once from PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make-windows-shortcut.ps1   # add -AppArgs "" once fal is set up
+```
