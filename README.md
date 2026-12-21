@@ -1,0 +1,61 @@
+# Image Upscaler
+
+A local browser app for upscaling one picture at a time — on this PC's GPU (free, private) or on fal.ai (cloud).
+Upload a picture, pick the size and model, upscale, compare before/after with a slider or side by side, and
+download.
+
+## Run it
+
+```bash
+cd ~/projects/image-upscaler
+uv run image-upscaler            # opens http://127.0.0.1:8765 in your Windows browser
+uv run image-upscaler --no-fal   # local GPU only; doesn't touch 1Password
+```
+
+It listens on this machine only (127.0.0.1) and answers only requests addressed to it.
+
+## First-time setup
+
+```bash
+uv sync                                  # Python 3.12 + dependencies, incl. PyTorch for CUDA 12.8
+uv run image-upscaler --fetch-models     # downloads the local models (~450 MB), checksum-verified
+```
+
+Models are stored in `~/.local/share/image-upscaler/models` (override with `IMAGE_UPSCALER_MODELS`), never in
+the repo.
+
+**fal (optional).** The fal key is read from 1Password at start-up and kept only in memory. Create a vault
+**Denovo — Dev Tools** with an **API Credential** item **FAL_KEY** (field `credential`), holding a key from
+your own fal account. A different location: `IMAGE_UPSCALER_OP_REF="op://Vault/Item/field"`. Without a key
+the fal engine is simply off.
+
+## Engines and models
+
+| Engine | Model | Best for | Licence |
+| --- | --- | --- | --- |
+| This PC | **Photo — faithful (4xNomos2_hq_drct-l, DRCT-L)** — default | Clean originals (camera files): sharpest detail, faces, small text | CC BY 4.0, Philip Hofmann |
+| This PC | **Photo — compressed / web (4xRealWebPhoto_v4_dat2, DAT2)** | Phone/web JPEGs, soft or compressed copies; in our test it misread the fewest letters in small text | CC BY 4.0, Philip Hofmann |
+| This PC | Real-ESRGAN x4plus | Fast general upscale (the model the AllMyMascots merch prep used) | BSD-3-Clause |
+| fal.ai | Real-ESRGAN (x4plus, anime, x2plus) | No GPU needed; ~$0.004–0.008 per image | — |
+
+These are *faithful* upscalers: they add resolution without inventing content. Diffusion upscalers (SeedVR2,
+SUPIR) look more dramatic but are known to change small text and alter faces, so they are not used here.
+
+**Small text:** text that is readable in the original comes out clean. Text only a few pixels tall in the
+original cannot be recovered by any model — it may come out crisp but with wrong letters. Always check names,
+dates and numbers in the result before printing.
+
+## Sizing
+
+- **Scale factor** — 2x–8x on this PC (past 4x the model runs a second pass), 2x–4x on fal.
+- **Target width / height** — exact pixels; the model upscales past the target and the result is resized down.
+- **Print size + DPI** — e.g. 12×16 in at 300 DPI; fits inside the print without cropping and stamps the DPI.
+
+## Tests
+
+```bash
+uv run pytest -q
+```
+
+Includes negative controls (refused uploads, off-host fal URLs, checksum mismatches, foreign Host headers) and,
+when the model is downloaded, one test that runs Real-ESRGAN on the GPU.
