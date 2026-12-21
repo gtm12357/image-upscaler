@@ -116,6 +116,7 @@
 
     <div id="plan" class="plan hidden"></div>
     <button id="go" disabled>Upscale</button>
+    <button id="cancel" class="secondary hidden" style="margin-top:8px">Cancel</button>
     <div id="status" class="info"></div>
   </aside>
 
@@ -285,9 +286,21 @@ function showOriginalOnly() {
 // Send the picture to be upscaled and show the result.
 async function upscale() {
   const form = new FormData(); form.append("file", file); form.append("options", JSON.stringify(options()));
+  const local = $("engine").value === "local";
   $("go").disabled = true;
+  $("cancel").disabled = false; $("cancel").classList.toggle("hidden", !local);
   const started = Date.now();
-  const tick = setInterval(() => { $("status").innerHTML = `<span class="spinner"></span>Upscaling… ${Math.round((Date.now() - started) / 1000)} s`; }, 250);
+  let progress = null, firstTile = null;
+  const tick = setInterval(() => {
+    $("status").innerHTML = `<span class="spinner"></span>` + progressText(progress, started, firstTile);
+  }, 250);
+  // The local engine reports its tiles; fal does not, so it shows elapsed time only.
+  const poll = local && setInterval(async () => {
+    try {
+      progress = await (await fetch("/api/progress")).json();
+      if (progress.done > 0 && firstTile === null) firstTile = { at: Date.now(), done: progress.done };
+    } catch { /* the next poll tries again */ }
+  }, 500);
   try {
     const res = await fetch("/api/upscale", { method: "POST", body: form });
     const body = await res.json();
@@ -295,10 +308,33 @@ async function upscale() {
     showResult(body);
     $("status").textContent = "Done.";
   } catch (e) {
-    $("status").innerHTML = `<span class="err">${escapeHtml(e.message)}</span>`;
+    $("status").innerHTML = e.message === "Cancelled." ? "Cancelled." : `<span class="err">${escapeHtml(e.message)}</span>`;
   } finally {
-    clearInterval(tick); $("go").disabled = false;
+    clearInterval(tick); if (poll) clearInterval(poll);
+    $("go").disabled = false; $("cancel").classList.add("hidden");
   }
+}
+
+// "Upscaling… 37% · about 2 min left · 45 s": the time left comes from the pace of the tiles done so far.
+function progressText(p, started, firstTile) {
+  const elapsed = Math.round((Date.now() - started) / 1000);
+  if (!p || !p.running || !p.total) return `Upscaling… ${elapsed} s`;
+  if (p.done === 0) return `Loading the model… ${elapsed} s`;
+  const pct = Math.floor(100 * p.done / p.total);
+  let left = "";
+  if (firstTile && p.done > firstTile.done) {
+    const perTile = (Date.now() - firstTile.at) / (p.done - firstTile.done);
+    const secs = Math.round(perTile * (p.total - p.done) / 1000);
+    left = ` · about ${secs >= 90 ? Math.round(secs / 60) + " min" : secs + " s"} left`;
+  }
+  return `Upscaling… ${pct}% (tile ${p.done} of ${p.total})${left} · ${elapsed} s`;
+}
+
+// Ask the server to stop after the tile it is on.
+async function cancelUpscale() {
+  $("cancel").disabled = true;
+  $("status").innerHTML = `<span class="spinner"></span>Cancelling…`;
+  await fetch("/api/cancel", { method: "POST", headers: { "X-Upscaler": "1" } });
 }
 
 // Fill the viewer and the numbers for a finished result.
@@ -356,6 +392,7 @@ $("engine").addEventListener("input", () => { fillEngine(); refreshPlan(); });
 $("svgDetail").addEventListener("input", showHints);
 $("model").addEventListener("input", showModelNote);
 $("go").onclick = upscale;
+$("cancel").onclick = cancelUpscale;
 document.querySelectorAll('input[name="view"]').forEach(r => r.onchange = setView);
 $("zoom").oninput = applyZoom;
 $("compare").addEventListener("pointermove", e => {
