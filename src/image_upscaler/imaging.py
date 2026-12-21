@@ -42,6 +42,8 @@ class Source:
     mime: str
     width: int
     height: int
+    # The embedded colour profile (e.g. Display P3 from a phone), written into the result so colours don't shift.
+    icc: bytes | None = None
 
 
 def read_upload(data: bytes) -> Source:
@@ -61,11 +63,12 @@ def read_upload(data: bytes) -> Source:
         raise ImageError("That file is not a picture this tool can read (PNG, JPEG or WebP).") from None
     if image.format not in ACCEPTED_FORMATS:
         raise ImageError(f"{image.format} files are not taken; use PNG, JPEG or WebP.")
+    icc = image.info.get("icc_profile") or None
     if _is_upright(image):
-        return Source(data, ACCEPTED_FORMATS[image.format], image.width, image.height)
+        return Source(data, ACCEPTED_FORMATS[image.format], image.width, image.height, icc)
     # Rotated by its EXIF: give the model the upright pixels, losslessly, so the result is upright too.
     upright = ImageOps.exif_transpose(image)
-    return Source(_encode(upright, "png"), "image/png", upright.width, upright.height)
+    return Source(_encode(upright, "png", icc=icc), "image/png", upright.width, upright.height, icc)
 
 
 def finish(
@@ -89,7 +92,7 @@ def finish(
         result = result.resize(size, Image.Resampling.LANCZOS)
     if fmt == "svg":
         return vectorize(result, svg_detail), result.width, result.height
-    return _encode(result, fmt, plan.dpi), result.width, result.height
+    return _encode(result, fmt, plan.dpi, source.icc), result.width, result.height
 
 
 def vectorize(image: Image.Image, detail: SvgDetail) -> bytes:
@@ -117,10 +120,12 @@ def _is_upright(image: Image.Image) -> bool:
     return image.getexif().get(0x0112, 1) == 1
 
 
-def _encode(image: Image.Image, fmt: OutputFormat, dpi: int | None = None) -> bytes:
-    """The image in `fmt`; JPEG drops transparency onto white. DPI is written when given."""
+def _encode(image: Image.Image, fmt: OutputFormat, dpi: int | None = None, icc: bytes | None = None) -> bytes:
+    """The image in `fmt`; JPEG drops transparency onto white. DPI and the colour profile are written when given."""
     out = io.BytesIO()
     options: dict = {"dpi": (dpi, dpi)} if dpi else {}
+    if icc:
+        options["icc_profile"] = icc
     if fmt == "jpeg":
         if image.mode in ("RGBA", "LA", "P"):
             image = _on_white(image)

@@ -68,5 +68,14 @@ def test_real_model_runs_on_this_machine():
     """Positive control on the real instrument: Real-ESRGAN loads (checksum verified) and makes a 4x PNG."""
     src = io.BytesIO()
     Image.new("RGB", (40, 30), (200, 100, 50)).save(src, "PNG")
-    png, seconds = lm.upscale_png(src.getvalue(), "realesrgan_x4plus")
+    seen = []
+    png, seconds = lm.upscale_png(src.getvalue(), "realesrgan_x4plus", lambda d, t: seen.append((d, t)))
     assert Image.open(io.BytesIO(png)).size == (160, 120) and seconds >= 0
+    assert seen == [(1, 1)]
+
+
+def test_tile_count():
+    """One tile up to TILE pixels a side; past that, overlapping tiles with the last flush with the edge."""
+    assert lm.tile_count(lm.TILE, lm.TILE) == 1
+    assert lm.tile_count(1000, 1000) == 9  # starts 0, 480, 488 on each side
+    assert lm.tile_count(1000, 300) == 3

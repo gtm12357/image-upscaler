@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -14,7 +15,7 @@ from pathlib import PurePath
 from typing import Annotated, Any, Awaitable, Callable
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
@@ -23,7 +24,7 @@ from . import fal_esrgan, local_models
 from .imaging import CONTENT_TYPES, ImageError, OutputFormat, SvgDetail, finish, read_upload
 from .sizing import ENGINES, EngineName, Mode, Plan, PlanError, SizeRequest, plan
 
-# Real-ESRGAN weights offered on fal; the first is the one the merch prep tested. Names as fal's endpoint takes them.
+# Real-ESRGAN weights offered on fal; the first is the default. Names as fal's endpoint takes them.
 FAL_WEIGHTS = {
     "RealESRGAN_x4plus": "General (photos and art) — tested",
     "RealESRGAN_x4plus_anime_6B": "Illustration / anime",
@@ -31,7 +32,7 @@ FAL_WEIGHTS = {
 }
 # What each fal model is good for, shown under the Model dropdown.
 FAL_NOTES = {
-    "RealESRGAN_x4plus": "General purpose for photos and artwork; the model the AllMyMascots merch prep tested. Same model as This PC's Real-ESRGAN.",
+    "RealESRGAN_x4plus": "General purpose for photos and artwork. Same model as This PC's Real-ESRGAN.",
     "RealESRGAN_x4plus_anime_6B": "For cartoons, anime and flat-colour illustrations: keeps lines clean and colours flat. Not for photos.",
     "RealESRGAN_x2plus": "General model trained for 2x; can look slightly more natural at 2x than the 4x model resized down.",
 }
@@ -41,7 +42,28 @@ FAL_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 KEEP_RESULTS = 4
 
 FalUpscaler = Callable[[httpx.AsyncClient, str, fal_esrgan.UpscaleRequest], Awaitable[fal_esrgan.Upscaled]]
-LocalUpscaler = Callable[[bytes, str], tuple[bytes, float]]
+# (image, model key, progress) -> (PNG, seconds); progress is told about each tile and may raise Cancelled.
+LocalUpscaler = Callable[[bytes, str, local_models.Progress], tuple[bytes, float]]
+
+
+class Job:
+    """The local upscale in progress, for the page's progress bar and Cancel button. The GPU runs one job at
+    a time, so one Job is enough."""
+
+    def __init__(self) -> None:
+        self.running = False
+        self.done = 0
+        self.total = 0
+        self.cancel = threading.Event()
+
+    def start(self, total: int) -> None:
+        """A new run of `total` tiles across all its passes; a Cancel left over from before does not apply."""
+        self.running, self.done, self.total = True, 0, total
+        self.cancel.clear()
+
+    def stop(self) -> None:
+        """The run is over, finished or not."""
+        self.running = False
 
 
 class Options(BaseModel):
@@ -93,6 +115,7 @@ def create_app(
     # A web page elsewhere can't use this app through DNS tricks: only requests addressed to this machine pass.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts or ["127.0.0.1", "localhost"])
     results: OrderedDict[str, tuple[bytes, str, str]] = OrderedDict()
+    job = app.state.job = Job()
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -152,11 +175,13 @@ def create_app(
             if opts.engine == "fal":
                 model_png, model_seconds, cost = await _run_fal(opts, source, the_plan, len(raw))
             else:
-                model_png, model_seconds, cost = await _run_local(opts, source.data, the_plan)
+                model_png, model_seconds, cost = await _run_local(opts, source.data, the_plan, source.width, source.height)
             # Resizing and tracing are CPU work: off the event loop, so the page stays responsive.
             data, width, height = await asyncio.to_thread(
                 finish, model_png, the_plan, source, opts.output_format, opts.svg_detail
             )
+        except local_models.Cancelled:
+            raise HTTPException(409, "Cancelled.") from None
         except (fal_esrgan.UpscaleError, local_models.LocalModelError) as exc:
             raise HTTPException(502, f"The upscale failed: {exc}") from None
         except ImageError as exc:
@@ -201,15 +226,47 @@ def create_app(
             upscaled = await fal_upscaler(http, fal_key, request)
         return upscaled.data, upscaled.inference_s, upscaled.estimated_cost_usd
 
-    async def _run_local(opts: Options, image: bytes, the_plan: Plan) -> tuple[bytes, float, float]:
+    async def _run_local(
+        opts: Options, image: bytes, the_plan: Plan, source_w: int, source_h: int
+    ) -> tuple[bytes, float, float]:
         """The plan's passes on this PC's GPU, off the event loop: the PNG, the model's seconds, and no cost."""
         if opts.local_model not in local_models.MODELS:
             raise HTTPException(422, f"Unknown local model: {opts.local_model}")
+        # Each pass works on the previous one's 4x output, so later passes have 16x the tiles.
+        sizes = [(source_w * 4**k, source_h * 4**k) for k in range(the_plan.passes)]
+        counts = [local_models.tile_count(w, h) for w, h in sizes]
+        job.start(sum(counts))
         seconds = 0.0
-        for _ in range(the_plan.passes):
-            image, took = await asyncio.to_thread(local_upscaler, image, opts.local_model)
-            seconds += took
+        try:
+            for index in range(the_plan.passes):
+                before = sum(counts[:index])
+
+                def progress(done: int, _total: int, before: int = before) -> None:
+                    """Count this tile toward the whole run, and stop here if the user cancelled."""
+                    job.done = before + done
+                    if job.cancel.is_set():
+                        raise local_models.Cancelled
+
+                image, took = await asyncio.to_thread(local_upscaler, image, opts.local_model, progress)
+                seconds += took
+        finally:
+            job.stop()
         return image, seconds, 0.0
+
+    @app.get("/api/progress")
+    def progress_now() -> dict[str, Any]:
+        """How far the local upscale has got, in tiles across all passes."""
+        return {"running": job.running, "done": job.done, "total": job.total}
+
+    @app.post("/api/cancel")
+    def cancel(x_upscaler: Annotated[str | None, Header()] = None) -> dict[str, bool]:
+        """Stop the local upscale after its current tile. The custom header means only this app's page (not a
+        form on some other site) can send it."""
+        if x_upscaler != "1":
+            raise HTTPException(403, "Cancel comes from the app's page only.")
+        if job.running:
+            job.cancel.set()
+        return {"cancelled": job.running}
 
     @app.get("/api/result/{result_id}")
     def result(result_id: str, download: bool = False) -> Response:

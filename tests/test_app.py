@@ -6,7 +6,7 @@ import json
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from image_upscaler import fal_esrgan
+from image_upscaler import fal_esrgan, local_models
 from image_upscaler.app import create_app
 
 calls: list = []
@@ -33,9 +33,14 @@ async def fake_fal(http, key, request):
     return fal_esrgan.Upscaled(enlarge(request.image, request.scale), 1.5)
 
 
-def fake_local(image: bytes, model_key: str) -> tuple[bytes, float]:
-    """Stands in for the GPU: a 4x model, recording each pass."""
+def fake_local(image: bytes, model_key: str, progress=None) -> tuple[bytes, float]:
+    """Stands in for the GPU: a 4x model, recording each pass and reporting its tiles as the real one does."""
     calls.append(("local", model_key))
+    if progress is not None:
+        w, h = Image.open(io.BytesIO(image)).size
+        total = local_models.tile_count(w, h)
+        for done in range(1, total + 1):
+            progress(done, total)
     return enlarge(image, 4), 0.2
 
 
@@ -148,3 +153,58 @@ def test_unknown_svg_detail_is_refused():
     c = client()
     r = upscale(c, image_bytes(10, 10), engine="local", mode="scale", scale=2, output_format="svg", svg_detail="ultra")
     assert r.status_code == 422 and calls == []
+
+
+def test_progress_counts_every_tile_of_both_passes():
+    """8x on a 600x600 picture: pass 1 cuts it into 4 tiles (2x2), pass 2 the 2400x2400 result into 25 (5x5).
+    Progress counts all 29, and the job is idle afterwards."""
+    c = client()
+    assert upscale(c, image_bytes(600, 600), engine="local", mode="scale", scale=8).status_code == 200
+    job = c.app.state.job
+    assert (job.done, job.total) == (29, 29)
+    assert c.get("/api/progress").json() == {"running": False, "done": 29, "total": 29}
+
+
+def test_cancel_stops_the_run():
+    """Cancel pressed mid-run: the upscale stops with 409 'Cancelled.' and no result is kept."""
+    def cancelled_midway(image, model_key, progress=None):
+        app.state.job.cancel.set()  # what POST /api/cancel does while the GPU works
+        progress(1, 4)
+        raise AssertionError("progress should have stopped the run")
+
+    app = create_app("k", fal_upscaler=fake_fal, local_upscaler=cancelled_midway)
+    c = TestClient(app, base_url="http://127.0.0.1")
+    res = upscale(c, image_bytes(40, 30), engine="local", mode="scale", scale=2)
+    assert res.status_code == 409 and res.json()["detail"] == "Cancelled."
+    assert c.get("/api/progress").json()["running"] is False
+
+
+def test_a_cancel_left_over_does_not_stop_the_next_run():
+    """Negative control: a Cancel from an earlier run is cleared when a new run starts."""
+    c = client()
+    c.app.state.job.cancel.set()
+    assert upscale(c, image_bytes(40, 30), engine="local", mode="scale", scale=2).status_code == 200
+
+
+def test_cancel_needs_the_pages_header():
+    """A form on another site can't send the custom header, so it can't cancel; the page can."""
+    c = client()
+    assert c.post("/api/cancel").status_code == 403
+    assert c.post("/api/cancel", headers={"X-Upscaler": "1"}).json() == {"cancelled": False}
+
+
+def test_colour_profile_survives_the_upscale():
+    """A picture with an embedded colour profile (as phone photos have) keeps it in every raster format;
+    without one, none is invented."""
+    from PIL import ImageCms
+
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    tagged = io.BytesIO()
+    Image.new("RGB", (40, 30), (200, 30, 30)).save(tagged, "JPEG", icc_profile=icc)
+    c = client()
+    for fmt in ("png", "jpeg", "webp"):
+        body = upscale(c, tagged.getvalue(), engine="local", mode="scale", scale=2, output_format=fmt).json()
+        out = Image.open(io.BytesIO(c.get(f"/api/result/{body['id']}").content))
+        assert out.info.get("icc_profile") == icc, fmt
+    body = upscale(c, image_bytes(40, 30), engine="local", mode="scale", scale=2, output_format="jpeg").json()
+    assert not Image.open(io.BytesIO(c.get(f"/api/result/{body['id']}").content)).info.get("icc_profile")

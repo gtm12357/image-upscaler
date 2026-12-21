@@ -1,14 +1,18 @@
 # Image Upscaler
 
-A local browser app for upscaling one picture at a time — on this PC's GPU (free, private) or on fal.ai (cloud).
-Upload a picture, pick the size and model, upscale, compare before/after with a slider or side by side, and
-download.
+A local browser app for upscaling one picture at a time — on your own NVIDIA GPU (free, private) or on fal.ai
+(cloud). Upload a picture, pick the size and model, upscale, compare before/after with a slider or side by side,
+and download.
+
+While a local upscale runs, the page shows its progress tile by tile with an estimate of the time left, and
+**Cancel** stops it after the current tile. Colour profiles embedded in the picture (Display P3 from a phone,
+Adobe RGB from a camera) are carried into the result, so colours don't shift.
 
 ## Run it
 
 ```bash
-cd ~/projects/image-upscaler
-uv run image-upscaler            # opens http://127.0.0.1:8765 in your Windows browser
+git clone https://github.com/gtm12357/image-upscaler.git && cd image-upscaler
+uv run image-upscaler            # opens http://127.0.0.1:8765 in your browser (the Windows one under WSL)
 uv run image-upscaler --no-fal   # local GPU only; doesn't touch 1Password
 ```
 
@@ -24,10 +28,13 @@ uv run image-upscaler --fetch-models     # downloads the local models (~450 MB),
 Models are stored in `~/.local/share/image-upscaler/models` (override with `IMAGE_UPSCALER_MODELS`), never in
 the repo.
 
-**fal (optional).** The fal key is read from 1Password at start-up and kept only in memory. Create a vault
-**Denovo — Dev Tools** with an **API Credential** item **FAL_KEY** (field `credential`), holding a key from
-your own fal account. A different location: `IMAGE_UPSCALER_OP_REF="op://Vault/Item/field"`. Without a key
-the fal engine is simply off.
+**fal (optional).** The fal key is read from 1Password (the `op` CLI) at start-up and kept only in memory. By
+default it is `op://Private/FAL_KEY/credential`: an **API Credential** item **FAL_KEY** in your **Private**
+vault, holding a key from your own fal account. Keep it elsewhere with
+`IMAGE_UPSCALER_OP_REF="op://Vault/Item/field"`. Without a key the fal engine is simply off.
+
+**Requirements:** Python 3.12 via [uv](https://docs.astral.sh/uv/), and an NVIDIA GPU with a CUDA 12.8 driver
+for the local engine (it falls back to the CPU, very slowly). Tested on Linux under WSL 2.
 
 ## Engines and models
 
@@ -35,7 +42,7 @@ the fal engine is simply off.
 | --- | --- | --- | --- |
 | This PC | **Photo — faithful (4xNomos2_hq_drct-l, DRCT-L)** — default | Clean originals (camera files): sharpest detail, faces, small text | CC BY 4.0, Philip Hofmann |
 | This PC | **Photo — compressed / web (4xRealWebPhoto_v4_dat2, DAT2)** | Phone/web JPEGs, soft or compressed copies; in our test it misread the fewest letters in small text | CC BY 4.0, Philip Hofmann |
-| This PC | Real-ESRGAN x4plus | Fast general upscale (the model the AllMyMascots merch prep used) | BSD-3-Clause |
+| This PC | Real-ESRGAN x4plus | Fast general upscale; previews, artwork, graphics | BSD-3-Clause |
 | fal.ai | Real-ESRGAN (x4plus, anime, x2plus) | No GPU needed; ~$0.004–0.008 per image | — |
 
 These are *faithful* upscalers: they add resolution without inventing content. Diffusion upscalers (SeedVR2,
@@ -68,8 +75,8 @@ Every dropdown in the page shows a one-line "good for" hint for the current choi
 uv run pytest -q
 ```
 
-Includes negative controls (refused uploads, off-host fal URLs, checksum mismatches, foreign Host headers) and,
-when the model is downloaded, one test that runs Real-ESRGAN on the GPU.
+Includes negative controls (refused uploads, off-host fal URLs, checksum mismatches, foreign Host headers, a
+cross-site Cancel, a stale Cancel) and, when the model is downloaded, one test that runs Real-ESRGAN on the GPU.
 
 ## Windows Desktop shortcut
 
@@ -81,3 +88,11 @@ window to stop the app. Run it once from PowerShell:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\make-windows-shortcut.ps1   # add -AppArgs "" once fal is set up
 ```
+
+It finds the project from the script's own location and `uv` in your WSL distribution; pass `-Distro`,
+`-Project` or `-Uv` to override.
+
+## Licence
+
+The code is [MIT](LICENSE). The model weights are downloaded from their authors and keep their own licences (see
+the table above).

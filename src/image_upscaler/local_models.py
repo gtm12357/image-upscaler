@@ -13,6 +13,7 @@ import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import httpx
 from PIL import Image
@@ -80,8 +81,22 @@ _loaded: dict[str, object] = {}
 _gpu_lock = threading.Lock()
 
 
+# Called after each tile with (tiles done, tiles in this pass); it may raise Cancelled to stop the run.
+Progress = Callable[[int, int], None]
+
+
 class LocalModelError(RuntimeError):
     """A local model is missing, fails its checksum, or could not run; the message is for the UI."""
+
+
+class Cancelled(Exception):
+    """The user stopped the upscale."""
+
+
+def tile_count(width: int, height: int) -> int:
+    """How many tiles an image of this size is cut into (what the progress counts)."""
+    step = TILE - OVERLAP
+    return len(_starts(height, step)) * len(_starts(width, step))
 
 
 def path_of(model: LocalModel) -> Path:
@@ -102,9 +117,9 @@ def gpu_name() -> str | None:
     return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
 
 
-def upscale_png(image: bytes, model_key: str) -> tuple[bytes, float]:
+def upscale_png(image: bytes, model_key: str, progress: Progress | None = None) -> tuple[bytes, float]:
     """The image upscaled 4x by the local model as PNG bytes, and the seconds the model ran. One at a time:
-    the GPU is shared, so a second request waits for the first."""
+    the GPU is shared, so a second request waits for the first. `progress` hears about each tile."""
     import time
 
     model = MODELS.get(model_key)
@@ -115,7 +130,7 @@ def upscale_png(image: bytes, model_key: str) -> tuple[bytes, float]:
         source = Image.open(io.BytesIO(image))
         alpha = source.getchannel("A") if source.mode in ("RGBA", "LA") else None
         started = time.monotonic()
-        rgb = _run_tiled(descriptor, source.convert("RGB"))
+        rgb = _run_tiled(descriptor, source.convert("RGB"), progress)
         seconds = time.monotonic() - started
     if alpha is not None:
         # The model sees colour only: transparency is enlarged separately and put back.
@@ -147,9 +162,9 @@ def _load(model: LocalModel):
     return descriptor
 
 
-def _run_tiled(descriptor, image: Image.Image) -> Image.Image:
+def _run_tiled(descriptor, image: Image.Image, progress: Progress | None = None) -> Image.Image:
     """Run the model over overlapping tiles and blend them with feathered weights, so the result has no seams
-    and any size fits in memory."""
+    and any size fits in memory. `progress` is told after each tile and may stop the run."""
     import numpy as np
     import torch
 
@@ -161,6 +176,7 @@ def _run_tiled(descriptor, image: Image.Image) -> Image.Image:
     out = torch.zeros((3, h * scale, w * scale), dtype=torch.float32)
     weight = torch.zeros((1, h * scale, w * scale), dtype=torch.float32)
     step = TILE - OVERLAP
+    total, done = tile_count(w, h), 0
     for top in _starts(h, step):
         for left in _starts(w, step):
             bottom, right = min(top + TILE, h), min(left + TILE, w)
@@ -170,6 +186,9 @@ def _run_tiled(descriptor, image: Image.Image) -> Image.Image:
             mask = _feather(up.shape[1], up.shape[2], OVERLAP * scale, top > 0, left > 0, bottom < h, right < w)
             out[:, top * scale : bottom * scale, left * scale : right * scale] += up * mask
             weight[:, top * scale : bottom * scale, left * scale : right * scale] += mask
+            done += 1
+            if progress is not None:
+                progress(done, total)
     result = (out / weight.clamp_min(1e-6)).clamp(0, 1)
     array = (result.permute(1, 2, 0).numpy() * 255.0 + 0.5).astype(np.uint8)
     return Image.fromarray(array, "RGB")
