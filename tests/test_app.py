@@ -129,3 +129,22 @@ def test_unknown_models_are_refused():
 def test_foreign_host_is_refused():
     """Negative control: a request addressed to another host name (a DNS-rebinding page) is turned away."""
     assert client(host="http://evil.example").get("/api/config").status_code == 400
+
+
+def test_svg_output_is_vector_shapes_at_the_right_size():
+    """SVG: the result is vector paths sized to the output, served with a script-blocking policy."""
+    c = client()
+    body = upscale(c, image_bytes(40, 20), engine="local", mode="scale", scale=2, output_format="svg", svg_detail="logo").json()
+    assert body["filename"].endswith(".svg") and (body["width"], body["height"]) == (80, 40)
+    got = c.get(f"/api/result/{body['id']}")
+    assert got.headers["content-type"].startswith("image/svg+xml")
+    assert "default-src 'none'" in got.headers["content-security-policy"]
+    svg = got.text
+    assert "<path" in svg and 'width="80" height="40" viewBox=' in svg and "<script" not in svg
+
+
+def test_unknown_svg_detail_is_refused():
+    """Negative control: an SVG detail level that isn't offered is refused before any engine runs."""
+    c = client()
+    r = upscale(c, image_bytes(10, 10), engine="local", mode="scale", scale=2, output_format="svg", svg_detail="ultra")
+    assert r.status_code == 422 and calls == []

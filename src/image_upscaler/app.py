@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from . import fal_esrgan, local_models
-from .imaging import CONTENT_TYPES, ImageError, OutputFormat, finish, read_upload
+from .imaging import CONTENT_TYPES, ImageError, OutputFormat, SvgDetail, finish, read_upload
 from .sizing import ENGINES, EngineName, Mode, Plan, PlanError, SizeRequest, plan
 
 # Real-ESRGAN weights offered on fal; the first is the one the merch prep tested. Names as fal's endpoint takes them.
@@ -28,6 +28,12 @@ FAL_WEIGHTS = {
     "RealESRGAN_x4plus": "General (photos and art) — tested",
     "RealESRGAN_x4plus_anime_6B": "Illustration / anime",
     "RealESRGAN_x2plus": "General, 2x-trained",
+}
+# What each fal model is good for, shown under the Model dropdown.
+FAL_NOTES = {
+    "RealESRGAN_x4plus": "General purpose for photos and artwork; the model the AllMyMascots merch prep tested. Same model as This PC's Real-ESRGAN.",
+    "RealESRGAN_x4plus_anime_6B": "For cartoons, anime and flat-colour illustrations: keeps lines clean and colours flat. Not for photos.",
+    "RealESRGAN_x2plus": "General model trained for 2x; can look slightly more natural at 2x than the 4x model resized down.",
 }
 # The image travels to fal inside the request, so its upload limit is lower than this PC's.
 FAL_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -53,6 +59,7 @@ class Options(BaseModel):
     weights: str = fal_esrgan.DEFAULT_WEIGHTS
     face: bool = False
     output_format: OutputFormat = "png"
+    svg_detail: SvgDetail = "illustration"
 
     def size_request(self) -> SizeRequest:
         """The sizing part, for the planner."""
@@ -112,7 +119,9 @@ def create_app(
                     "label": "fal.ai (cloud, paid)",
                     "available": fal_key is not None,
                     "reason": None if fal_key else "No fal key was read from 1Password at start-up.",
-                    "models": [{"key": k, "label": v, "installed": True} for k, v in FAL_WEIGHTS.items()],
+                    "models": [
+                        {"key": k, "label": v, "note": FAL_NOTES[k], "installed": True} for k, v in FAL_WEIGHTS.items()
+                    ],
                     "default_model": fal_esrgan.DEFAULT_WEIGHTS,
                     "scales": list(ENGINES["fal"].scale_choices),
                     "usd_per_second": fal_esrgan.USD_PER_SECOND,
@@ -144,7 +153,10 @@ def create_app(
                 model_png, model_seconds, cost = await _run_fal(opts, source, the_plan, len(raw))
             else:
                 model_png, model_seconds, cost = await _run_local(opts, source.data, the_plan)
-            data, width, height = finish(model_png, the_plan, source, opts.output_format)
+            # Resizing and tracing are CPU work: off the event loop, so the page stays responsive.
+            data, width, height = await asyncio.to_thread(
+                finish, model_png, the_plan, source, opts.output_format, opts.svg_detail
+            )
         except (fal_esrgan.UpscaleError, local_models.LocalModelError) as exc:
             raise HTTPException(502, f"The upscale failed: {exc}") from None
         except ImageError as exc:
@@ -207,7 +219,11 @@ def create_app(
             raise HTTPException(404, "That result is no longer kept; upscale again.")
         data, content_type, name = found
         disposition = "attachment" if download else "inline"
-        return Response(data, media_type=content_type, headers={"Content-Disposition": f'{disposition}; filename="{name}"'})
+        headers = {"Content-Disposition": f'{disposition}; filename="{name}"', "X-Content-Type-Options": "nosniff"}
+        if content_type == "image/svg+xml":
+            # An SVG opened on its own could run script: this one is only shapes, and the policy keeps it that way.
+            headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+        return Response(data, media_type=content_type, headers=headers)
 
     return app
 
@@ -228,4 +244,4 @@ def _safe_stem(filename: str | None) -> str:
 
 def _extension(fmt: OutputFormat) -> str:
     """The file extension for a format."""
-    return {"png": "png", "jpeg": "jpg", "webp": "webp"}[fmt]
+    return {"png": "png", "jpeg": "jpg", "webp": "webp", "svg": "svg"}[fmt]

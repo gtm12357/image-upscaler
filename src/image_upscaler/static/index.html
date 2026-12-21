@@ -24,6 +24,7 @@
   #drop { border:2px dashed var(--line); border-radius:8px; padding:18px; text-align:center; color:var(--muted); cursor:pointer; }
   #drop.over { border-color:var(--accent); color:var(--text); }
   .info { margin-top:10px; font-size:12px; color:var(--muted); }
+  .hint { margin-top:5px; font-size:12px; line-height:1.4; color:#b7c0cf; }
   .plan { margin-top:12px; padding:10px; border:1px solid var(--line); border-radius:6px; font-size:13px; }
   .warn { color:var(--warn); } .err { color:var(--err); }
   .hidden { display:none !important; }
@@ -56,6 +57,7 @@
 
     <label for="engine">Engine</label>
     <select id="engine"></select>
+    <div id="engineHint" class="hint"></div>
     <div id="engineNote" class="info"></div>
 
     <label for="mode">Size</label>
@@ -65,10 +67,12 @@
       <option value="height">Target height (pixels)</option>
       <option value="print">Print size + DPI</option>
     </select>
+    <div id="modeHint" class="hint"></div>
 
     <div data-mode="scale">
       <label for="scale">Factor</label>
       <select id="scale"></select>
+      <div id="scaleHint" class="hint"></div>
     </div>
     <div data-mode="width" class="hidden">
       <label for="widthPx">Width (px)</label><input id="widthPx" type="number" min="1" step="1" value="4000">
@@ -86,16 +90,29 @@
 
     <label for="model">Model</label>
     <select id="model"></select>
-    <div id="modelNote" class="info"></div>
+    <div id="modelNote" class="hint"></div>
 
-    <label class="check" id="faceRow"><input id="face" type="checkbox"> Enhance faces (fal only; photos of people)</label>
+    <label class="check" id="faceRow"><input id="face" type="checkbox"> Enhance faces (fal only)</label>
+    <div id="faceHint" class="hint">Sharpens faces in photos of people. It can subtly change how someone looks, so leave it off for wedding and portrait photos you want exact.</div>
 
     <label for="format">Save as</label>
     <select id="format">
       <option value="png">PNG (lossless)</option>
       <option value="jpeg">JPEG (smaller)</option>
       <option value="webp">WebP (smaller)</option>
+      <option value="svg">SVG (vector shapes)</option>
     </select>
+    <div id="formatHint" class="hint"></div>
+
+    <div id="svgRow" class="hidden">
+      <label for="svgDetail">SVG detail</label>
+      <select id="svgDetail">
+        <option value="logo">Logo / flat colours</option>
+        <option value="illustration" selected>Illustration</option>
+        <option value="detailed">Detailed</option>
+      </select>
+      <div id="svgHint" class="hint"></div>
+    </div>
 
     <div id="plan" class="plan hidden"></div>
     <button id="go" disabled>Upscale</button>
@@ -129,6 +146,49 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+
+// What each choice is good for, shown under its dropdown.
+const HINTS = {
+  engine: {
+    local: "Runs on your graphics card. Free and private (the picture never leaves this PC), handles big files, and goes up to 8x. Best choice for almost everything.",
+    fal: "Runs in fal.ai's cloud. About a cent per picture, up to 4x and 25 MB. Only needed if this PC's GPU isn't available, or for face enhancement.",
+  },
+  mode: {
+    scale: "Make the picture a set number of times bigger.",
+    width: "Exact width in pixels, e.g. what a website, printer or template asks for. The height follows so nothing is stretched.",
+    height: "Exact height in pixels. The width follows so nothing is stretched.",
+    print: "Enter the print size and DPI and the app works out the pixels. 300 DPI is photo-print quality; 150 DPI is plenty for posters and banners seen from a distance.",
+  },
+  scale: {
+    2: "Good for screens, social media and prints up to about 8×10 from a phone photo.",
+    3: "A middle step for larger prints.",
+    4: "Large prints and canvases, or small originals. The model's natural size, so the most detail per pixel.",
+    6: "Very small originals only (thumbnails, old web images). Runs two passes; check the result closely.",
+    8: "Tiny originals only. Two passes; the model fills in a lot, so check names, faces and text closely.",
+  },
+  format: {
+    png: "Lossless: keeps every detail and any transparency. Best for archiving, editing, text and graphics. Largest files.",
+    jpeg: "Much smaller files that look the same for photos. Best for sharing, email and most print labs. No transparency.",
+    webp: "Smaller than JPEG at the same quality and keeps transparency. Best for websites; some older apps and print labs don't accept it.",
+    svg: "Traces the picture into vector shapes that stay sharp at any size. Best for logos, line art, mascots, illustrations and diagrams. Not for photos: they come out posterized and the files get huge.",
+  },
+  svgDetail: {
+    logo: "Few flat colours and smooth shapes; the smallest file. For logos, icons and simple line art.",
+    illustration: "More colours and some shading. For mascots, cartoons, drawings and diagrams.",
+    detailed: "Keeps fine detail and gradients; larger files that take longer. For complex artwork.",
+  },
+};
+
+// Put the hint for each dropdown's current choice under it.
+function showHints() {
+  $("engineHint").textContent = HINTS.engine[$("engine").value] || "";
+  $("modeHint").textContent = HINTS.mode[$("mode").value] || "";
+  $("scaleHint").textContent = HINTS.scale[$("scale").value] || "";
+  $("formatHint").textContent = HINTS.format[$("format").value] || "";
+  $("svgHint").textContent = HINTS.svgDetail[$("svgDetail").value] || "";
+  $("svgRow").classList.toggle("hidden", $("format").value !== "svg");
+  $("faceHint").classList.toggle("hidden", $("engine").value !== "fal");
+}
 let file = null, imgW = 0, imgH = 0, config = null, split = 0.5, originalUrl = null;
 
 // Load what the server offers (engines, their models and scales) into the dropdowns.
@@ -166,15 +226,16 @@ function options() {
     engine, mode: $("mode").value, scale: parseInt($("scale").value, 10),
     width_px: num("widthPx"), height_px: num("heightPx"),
     print_width_in: num("printW"), print_height_in: num("printH"), dpi: num("dpi") || 300,
-    face: engine === "fal" && $("face").checked, output_format: $("format").value,
+    face: engine === "fal" && $("face").checked, output_format: $("format").value, svg_detail: $("svgDetail").value,
   };
   if (engine === "fal") opts.weights = $("model").value; else opts.local_model = $("model").value;
   return opts;
 }
 
-// Show only the inputs the chosen size mode needs.
+// Show only the inputs the chosen size mode needs, and the hints for the current choices.
 function showModeInputs() {
   document.querySelectorAll("[data-mode]").forEach(el => el.classList.toggle("hidden", el.dataset.mode !== $("mode").value));
+  showHints();
 }
 
 // Ask the server what these options would make, before spending anything.
@@ -292,6 +353,7 @@ $("file").onchange = (e) => takeFile(e.target.files[0]);
 $("drop").addEventListener("drop", e => takeFile(e.dataTransfer.files[0]));
 ["mode", "scale", "widthPx", "heightPx", "printW", "printH", "dpi", "model", "face", "format"].forEach(id => $(id).addEventListener("input", refreshPlan));
 $("engine").addEventListener("input", () => { fillEngine(); refreshPlan(); });
+$("svgDetail").addEventListener("input", showHints);
 $("model").addEventListener("input", showModelNote);
 $("go").onclick = upscale;
 document.querySelectorAll('input[name="view"]').forEach(r => r.onchange = setView);

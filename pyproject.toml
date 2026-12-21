@@ -17,6 +17,7 @@ dependencies = [
     "torch>=2.11.0",
     "torchvision>=0.26.0",
     "uvicorn[standard]>=0.58.0",
+    "vtracer>=1.0.0",
 ]
 
 [project.scripts]

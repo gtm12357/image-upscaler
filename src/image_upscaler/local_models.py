@@ -48,7 +48,7 @@ MODELS: dict[str, LocalModel] = {
             sha256="1a10632101bb2aca6151301dd811921f1c438ff55159fd579fb576c143477797",
             size=242543780,
             licence="CC BY 4.0 (author Philip Hofmann; listed as 'CC-BY-0.4')",
-            note="For good-quality originals (camera files). Adds resolution without inventing detail; best for faces and small text.",
+            note="The default. Best for good-quality photos straight from a camera or phone: the sharpest detail, faithful faces and skin, no invented content. Slowest (about 40 s for a 1-megapixel photo).",
         ),
         LocalModel(
             key="realwebphoto_v4_dat2",
@@ -58,7 +58,7 @@ MODELS: dict[str, LocalModel] = {
             sha256="819047acf43073f63ea7289ed94d6991ba8446a3bdf38e274fadfcbaa2b7381d",
             size=139792588,
             licence="CC BY 4.0 (author Philip Hofmann)",
-            note="For JPEGs from the web or phones: also removes compression blocks, blur and noise.",
+            note="Best for pictures that were compressed along the way: downloads, screenshots, social-media or texted photos, scans of prints. Also cleans up JPEG blocks, blur and noise, and read small text most accurately in testing. About 3x faster than the default.",
         ),
         LocalModel(
             key="realesrgan_x4plus",
@@ -68,7 +68,7 @@ MODELS: dict[str, LocalModel] = {
             sha256="4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
             size=67040989,
             licence="BSD-3-Clause (xinntao/Real-ESRGAN)",
-            note="The general model the merch print prep used. Faster; smoother, less fine detail.",
+            note="Fastest (about a second). Good for quick previews, artwork and graphics; on photos it is smoother with less fine detail, and it misread more small text in testing.",
         ),
     )
 }

@@ -51,6 +51,17 @@ dates and numbers in the result before printing.
 - **Target width / height** — exact pixels; the model upscales past the target and the result is resized down.
 - **Print size + DPI** — e.g. 12×16 in at 300 DPI; fits inside the print without cropping and stamps the DPI.
 
+## Save formats
+
+- **PNG** — lossless, keeps transparency; archiving, editing, text and graphics.
+- **JPEG** — much smaller, near-identical for photos; sharing and most print labs.
+- **WebP** — smaller than JPEG, keeps transparency; websites.
+- **SVG** — traces the upscaled picture into vector shapes (vtracer, MIT/Apache-2.0) with a *Logo*,
+  *Illustration* or *Detailed* preset; for logos, line art, mascots and diagrams, not photos. Served with a
+  script-blocking Content-Security-Policy.
+
+Every dropdown in the page shows a one-line "good for" hint for the current choice.
+
 ## Tests
 
 ```bash
